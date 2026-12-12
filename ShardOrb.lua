@@ -3,9 +3,9 @@
 -- A tiny Necrosis-style soul shard orb for Warlocks: black disc with a purple ring,
 -- shard count in the middle, small bordered buttons nested tight against it
 -- that cast Create Healthstone, Create Soulstone, Ritual of Summoning, Create Spellstone,
--- Create Firestone, Eye of Kilrogg, Unending Breath, and a single Demons button whose
--- click opens Imp / Voidwalker / Succubus / Felhunter. Nothing else: no timers, no
--- reagent shopping list.
+-- Create Firestone, Eye of Kilrogg, Unending Breath, Demon Skin (then Demon Armor once
+-- trained), and a single Demons button whose click opens Imp / Voidwalker / Succubus /
+-- Felhunter. Nothing else: no timers, no reagent shopping list.
 --
 -- Built for WoW: Forever (Interface 16001), which shares the modern Mainline API:
 -- C_SpellBook for the spellbook, C_Item/C_Container for bags, SecureActionButtonTemplate
@@ -30,6 +30,7 @@ local SPELL_DEFS = {
     { key = "FIRESTONE",   name = "Create Firestone",   fallbackIcon = "Interface\\Icons\\INV_Ammo_FireTar", stone = "firestone" },
     { key = "KILROGG",     name = "Eye of Kilrogg",     fallbackIcon = "Interface\\Icons\\Spell_Shadow_EvilEye" },
     { key = "BREATH",      name = "Unending Breath",    fallbackIcon = "Interface\\Icons\\Spell_Shadow_DemonBreath" },
+    { key = "ARMOR",       name = "Demon Skin",         fallbackIcon = "Interface\\Icons\\Spell_Shadow_RagingScream", armor = true },
 }
 
 -- Flyout behind the Demons orbit button. Macros are set once at creation.
@@ -42,7 +43,7 @@ local DEMON_DEFS = {
 
 local SPHERE_SIZE = 64
 local BUTTON_SIZE = 30
-local ORBIT_RADIUS = 48 -- eight orbit buttons; 40px was too tight
+local ORBIT_RADIUS = 54 -- nine orbit buttons; 40px was too tight, 48 was for eight
 local BORDER_THICKNESS = 3
 local SPHERE_RING_THICKNESS = 8 -- purple band
 local SPHERE_OUTER_THICKNESS = 3 -- black rim outside the purple
@@ -284,7 +285,7 @@ end
 
 -- Forward declarations: the slash command below needs to be able to call these even
 -- though they're only actually built further down the file.
-local sphere, buttons, demonMenu, RestorePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
+local sphere, buttons, demonMenu, RestorePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
 local EnsureSummonQueueWindow, UpdateSummonQueueDisplay, ToggleSummonQueue, ClearSummonQueue, RebuildSummonQueueSecureRows
 local UpdateTargetAlerts, UpdateShadowTrance, TestShadowTrance, DumpPlayerAuras, DumpTargetAlert
 local RefreshRingChunks
@@ -335,6 +336,10 @@ SlashCmdList["SHARDORB"] = function(msg)
             local b = buttons and buttons[kind.buttonKey]
             print("  " .. kind.needle .. " in bags: " .. tostring(id or name or "none"))
             print("  " .. kind.needle .. " button: " .. tostring(b and b.ssMode))
+        end
+        local armorBtn = buttons and buttons.ARMOR
+        if armorBtn then
+            print("  armor: " .. tostring(armorBtn.armorName or "?") .. " rank=" .. tostring(armorBtn.armorRank) .. " id=" .. tostring(armorBtn.armorSpellID))
         end
         print("  class: " .. tostring(UnitClassBase and UnitClassBase("player")))
     elseif msg == "refresh" then
@@ -418,7 +423,8 @@ DumpSpellbook = function()
                     local lname = tostring(info.name or "?"):lower()
                     if lname:find("heal") or lname:find("soul") or lname:find("ritual") or lname:find("summon")
                     or lname:find("firestone") or lname:find("spellstone") or lname:find("kilrogg")
-                    or lname:find("breath") or lname:find("unending") then
+                    or lname:find("breath") or lname:find("unending")
+                    or lname:find("demon skin") or lname:find("demon armor") then
                         print(string.format("    slot %d: type=%s action=%s name=%q subName=%q",
                             j, tostring(info.itemType), tostring(info.actionID), tostring(info.name), tostring(info.subName)))
                     end
@@ -503,8 +509,9 @@ local function BuildFrames()
             end)
         else
             b:RegisterForClicks("AnyUp", "AnyDown")
-            -- Set once at creation. Stone buttons are the exception: out of combat
-            -- we rewrite macrotext to /use once a stone exists (see RefreshStoneButtons).
+            -- Set once at creation. Stone buttons rewrite to /use out of combat
+            -- (RefreshStoneButtons). Armor rewrites Demon Skin → Demon Armor
+            -- (RefreshArmorButton) the same way.
             b:SetAttribute("type", "macro")
             b:SetAttribute("macrotext", "/cast " .. def.name)
         end
@@ -522,6 +529,20 @@ local function BuildFrames()
             elseif def.menu then
                 GameTooltip:SetText("Demons")
                 GameTooltip:AddLine("Click for Imp, Voidwalker, Succubus, Felhunter.", 1, 1, 1)
+            elseif def.armor then
+                local shown = false
+                if self.armorSpellID then
+                    shown = pcall(GameTooltip.SetSpellByID, GameTooltip, self.armorSpellID)
+                end
+                if not shown then
+                    local label = self.armorName or def.name
+                    GameTooltip:SetText(label)
+                    if self.armorSubName and self.armorSubName ~= "" then
+                        GameTooltip:AddLine(self.armorSubName, 1, 1, 1)
+                    elseif self.armorRank and self.armorRank > 0 then
+                        GameTooltip:AddLine("Rank " .. tostring(self.armorRank), 1, 1, 1)
+                    end
+                end
             else
                 local ok3 = pcall(GameTooltip.SetSpellByID, GameTooltip, def.name)
                 if not ok3 then
@@ -643,6 +664,7 @@ RefreshSpells = function()
     local function paint(def)
         local b = def.button
         if not (b and b.icon) then return end
+        if def.armor then return end
         local texPath
         if not def.menu and C_Spell and C_Spell.GetSpellTexture then
             texPath = C_Spell.GetSpellTexture(def.name)
@@ -651,6 +673,7 @@ RefreshSpells = function()
     end
     for _, def in ipairs(SPELL_DEFS) do paint(def) end
     for _, def in ipairs(DEMON_DEFS) do paint(def) end
+    if RefreshArmorButton then RefreshArmorButton() end
 end
 
 ToggleDemonMenu = function()
@@ -666,6 +689,123 @@ ToggleDemonMenu = function()
         return
     end
     flip()
+end
+
+-- Demon Skin until Demon Armor is in the book, then highest trained Demon Armor
+-- rank. Macro rewrite is out of combat only (same Forever SetAttribute wall as stones).
+local lastArmorKey
+local armorDirty = false
+
+local function SpellBookItemIsLearned(info)
+    if not info then return false end
+    local t = info.itemType
+    if Enum and Enum.SpellBookItemType then
+        local E = Enum.SpellBookItemType
+        if E.FutureSpell ~= nil and t == E.FutureSpell then return false end
+    end
+    if type(t) == "string" then
+        local l = t:lower()
+        if l:find("future", 1, true) then return false end
+    end
+    return true
+end
+
+local function RankNumberFromSubName(sub)
+    if type(sub) ~= "string" or IsSecret(sub) then return 0 end
+    return tonumber(sub:match("(%d+)")) or 0
+end
+
+local function GetSpellBookItem(slot)
+    if not (C_SpellBook and C_SpellBook.GetSpellBookItemInfo) then return nil end
+    local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player
+    local ok, info
+    if bank ~= nil then
+        ok, info = pcall(C_SpellBook.GetSpellBookItemInfo, slot, bank)
+        if ok and info then return info end
+    end
+    ok, info = pcall(C_SpellBook.GetSpellBookItemInfo, slot)
+    if ok then return info end
+    return nil
+end
+
+local function BestTrainedSpell(spellName)
+    if type(spellName) ~= "string" then return nil end
+    if not (C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines) then return nil end
+    local numLines = C_SpellBook.GetNumSpellBookSkillLines()
+    numLines = ReadableNumber(numLines)
+    if not numLines then return nil end
+    local best
+    for i = 1, numLines do
+        local skillLineInfo = C_SpellBook.GetSpellBookSkillLineInfo(i)
+        if skillLineInfo then
+            local offset = ReadableNumber(skillLineInfo.itemIndexOffset)
+            local numSlots = ReadableNumber(skillLineInfo.numSpellBookItems)
+            if offset and numSlots then
+                for j = offset + 1, offset + numSlots do
+                    local info = GetSpellBookItem(j)
+                    if info and SpellBookItemIsLearned(info) then
+                        local name = info.name
+                        if type(name) == "string" and not IsSecret(name) and name == spellName then
+                            local rank = RankNumberFromSubName(info.subName)
+                            local id = ReadableNumber(info.actionID) or 0
+                            if not best or rank > best.rank or (rank == best.rank and id > (best.spellID or 0)) then
+                                local sub = info.subName
+                                if type(sub) ~= "string" or IsSecret(sub) then sub = nil end
+                                best = {
+                                    name = name,
+                                    subName = sub,
+                                    rank = rank,
+                                    spellID = id > 0 and id or nil,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function ResolveArmorSpell()
+    return BestTrainedSpell("Demon Armor") or BestTrainedSpell("Demon Skin")
+end
+
+RefreshArmorButton = function()
+    local def
+    for _, d in ipairs(SPELL_DEFS) do
+        if d.armor then def = d break end
+    end
+    if not def then return end
+    local b = def.button or (buttons and buttons[def.key])
+    if not b then return end
+    local resolved = ResolveArmorSpell()
+    local name = (resolved and resolved.name) or def.name
+    local key = name .. ":" .. tostring(resolved and resolved.rank or 0) .. ":" .. tostring(resolved and resolved.spellID or "")
+    b.armorName = name
+    b.armorSubName = resolved and resolved.subName or nil
+    b.armorRank = resolved and resolved.rank or nil
+    b.armorSpellID = resolved and resolved.spellID or nil
+    local texPath
+    if C_Spell and C_Spell.GetSpellTexture then
+        texPath = C_Spell.GetSpellTexture((resolved and resolved.spellID) or name)
+    end
+    if b.icon then
+        b.icon:SetTexture(texPath or def.fallbackIcon)
+        if b.icon.SetDesaturated then
+            b.icon:SetDesaturated(not resolved)
+        end
+    end
+    if CombatLocked() then
+        if key ~= lastArmorKey then armorDirty = true end
+        return
+    end
+    armorDirty = false
+    if key ~= lastArmorKey then
+        lastArmorKey = key
+        b:SetAttribute("type", "macro")
+        b:SetAttribute("macrotext", "/cast " .. name)
+    end
 end
 
 -- Create the stone when bags have none; once one exists, the same click uses it
@@ -1761,6 +1901,9 @@ driver:SetScript("OnEvent", function(self, event)
             if event == "PLAYER_REGEN_ENABLED" and queueDirty then
                 pcall(RebuildSummonQueueSecureRows)
             end
+            if event == "PLAYER_REGEN_ENABLED" and armorDirty then
+                pcall(RefreshArmorButton)
+            end
             if event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_TAB" or event == "SPELL_TEXT_UPDATE" or event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
                 pcall(RefreshSpells)
             end
@@ -1784,8 +1927,10 @@ driver:SetScript("OnUpdate", function(self, elapsed)
     loginElapsed = (loginElapsed or 0) + LOGIN_POLL_INTERVAL
     pcall(RefreshShardCount)
     pcall(RefreshSoulstoneButton)
+    pcall(RefreshArmorButton)
     local _, ready = CountShardsInBags()
-    if ready or loginElapsed >= LOGIN_POLL_SECONDS then
+    local armorReady = buttons and buttons.ARMOR and buttons.ARMOR.armorSpellID
+    if (ready and armorReady) or loginElapsed >= LOGIN_POLL_SECONDS then
         pollActive = false
     end
 end)

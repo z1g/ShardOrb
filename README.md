@@ -44,8 +44,9 @@ Orbit buttons (macros, highest rank by name):
 | Create Firestone | Create if you have no stone; second click applies it to your **main-hand weapon** (`/use` the stone, then `/use 16`) |
 | Eye of Kilrogg | Cast |
 | Unending Breath | Cast |
+| Demon Skin / Demon Armor | **Demon Skin** at the highest rank you have trained, until **Demon Armor** is in the spellbook — then that, highest trained rank |
 
-Soulstone / Spellstone / Firestone create vs use is rewritten **out of combat** only. Forever will not change a secure button in a fight. Open the demon flyout before combat if you need to swap pets mid-fight.
+Soulstone / Spellstone / Firestone create vs use, and Demon Skin to Demon Armor, are rewritten **out of combat** only. Forever will not change a secure button in a fight. Open the demon flyout before combat if you need to swap pets mid-fight.
 
 ## Summon queue
 
@@ -97,7 +98,7 @@ This client is not retail and not a private server UI dump. In particular:
 
 - No addon combat log (`COMBAT_LOG_EVENT` is blocked).
 - `Enum.BagIndex.ReagentBag` can be nil on a cold login; shard count does not depend on that.
-- Secure `SetAttribute` after a button has been used can fail silently; soulstone and queue rows only change out of combat (or get new frames).
+- Secure `SetAttribute` after a button has been used can fail silently; soulstone, armor, and queue rows only change out of combat (or get new frames).
 - `UnitName("player")` returns name **and** surname. Queue targeting uses the full name.
 - `PlaySoundFile` on this client wants **`.ogg`**, not `.wav`.
 
