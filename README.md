@@ -30,7 +30,7 @@ A **new** addon or a new `.toc` needs a full client quit. Lua-only edits are `/r
 
 - Black disc with the soul shard count (item **6265**).
 - Purple ring around that, **one chunk per shard** in your bags (caps at 40). Outer black rim around the purple.
-- Drag to move. `/so lock` to freeze it, `/so unlock` to drag again, `/so reset` to recenter.
+- Drag to move. `/so lock` to freeze it, `/so unlock` to drag again, `/so reset` to recenter, `/so scale 1.2` to resize (0.6–2.0, same as VitalOrb).
 
 Orbit buttons (macros, highest rank by name):
 
@@ -85,6 +85,7 @@ Drag the icons. `/so alerts` toggles fear / drain / banish. `/so trance` toggles
 | Command | What it does |
 | --- | --- |
 | `/so lock` / `unlock` / `reset` | Orb position |
+| `/so scale 1.2` | Orb size (0.6–2.0). `/so scale` prints the current value |
 | `/so queue` / `queue clear` | Summon list |
 | `/so alerts` | Fear / drain / banish icons |
 | `/so trance` | Nightfall alert |

@@ -285,7 +285,7 @@ end
 
 -- Forward declarations: the slash command below needs to be able to call these even
 -- though they're only actually built further down the file.
-local sphere, buttons, demonMenu, RestorePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
+local sphere, buttons, demonMenu, RestorePosition, ApplyScale, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
 local EnsureSummonQueueWindow, UpdateSummonQueueDisplay, ToggleSummonQueue, ClearSummonQueue, RebuildSummonQueueSecureRows
 local UpdateTargetAlerts, UpdateShadowTrance, TestShadowTrance, DumpPlayerAuras, DumpTargetAlert
 local RefreshRingChunks
@@ -297,6 +297,11 @@ local RefreshRingChunks
 local function EnsureDB()
     ShardOrbDB = ShardOrbDB or {}
     if ShardOrbDB.locked == nil then ShardOrbDB.locked = false end
+    local scale = ReadableNumber(ShardOrbDB.scale)
+    if not scale then scale = 1 end
+    if scale < 0.6 then scale = 0.6 end
+    if scale > 2.0 then scale = 2.0 end
+    ShardOrbDB.scale = scale
     return ShardOrbDB
 end
 
@@ -318,8 +323,22 @@ SlashCmdList["SHARDORB"] = function(msg)
         print("ShardOrb: unlocked, drag it where you like.")
     elseif msg == "reset" then
         db.x, db.y = nil, nil
+        db.scale = 1
         if RestorePosition then RestorePosition() end
-        print("ShardOrb: position reset.")
+        if ApplyScale then ApplyScale() end
+        print("ShardOrb: position and scale reset.")
+    elseif msg:match("^scale") then
+        local rest = msg:match("^scale%s*(.-)%s*$") or ""
+        local n = tonumber(rest)
+        if not n then
+            print("ShardOrb: scale is " .. tostring(db.scale) .. " — try /so scale 1.2")
+            return
+        end
+        if n < 0.6 then n = 0.6 end
+        if n > 2.0 then n = 2.0 end
+        db.scale = n
+        if ApplyScale then ApplyScale() end
+        print("ShardOrb: scale " .. string.format("%.2f", n))
     elseif msg == "status" then
         print("ShardOrb status:")
         print("  build error: " .. tostring(BuildError))
@@ -342,6 +361,7 @@ SlashCmdList["SHARDORB"] = function(msg)
             print("  armor: " .. tostring(armorBtn.armorName or "?") .. " rank=" .. tostring(armorBtn.armorRank) .. " id=" .. tostring(armorBtn.armorSpellID))
         end
         print("  class: " .. tostring(UnitClassBase and UnitClassBase("player")))
+        print("  locked: " .. tostring(db.locked) .. " scale=" .. tostring(db.scale))
     elseif msg == "refresh" then
         if RefreshSpells then RefreshSpells() end
         if RefreshShardCount then RefreshShardCount() end
@@ -374,7 +394,7 @@ SlashCmdList["SHARDORB"] = function(msg)
         print("ShardOrb: shadow trance alert " .. (db.trance and "on" or "off"))
         if UpdateShadowTrance then UpdateShadowTrance() end
     else
-        print("ShardOrb: /so lock | unlock | reset | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
+        print("ShardOrb: /so lock | unlock | reset | scale 1.2 | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
     end
 end
 
@@ -857,6 +877,12 @@ RestorePosition = function()
     else
         sphere:SetPoint("CENTER", UIParent, "CENTER", 0, -150)
     end
+end
+
+ApplyScale = function()
+    if not sphere then return end
+    local db = EnsureDB()
+    sphere:SetScale(db.scale or 1)
 end
 
 ----------------------------------------------------------------------
@@ -1845,6 +1871,7 @@ local function Init()
         return
     end
     RestorePosition()
+    ApplyScale()
     sphere:Show()
     pcall(RefreshShardCount)
     pcall(RefreshSpells)
