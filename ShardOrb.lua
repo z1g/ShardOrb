@@ -285,7 +285,7 @@ end
 
 -- Forward declarations: the slash command below needs to be able to call these even
 -- though they're only actually built further down the file.
-local sphere, buttons, demonMenu, RestorePosition, ApplyScale, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
+local sphere, buttons, demonMenu, RestorePosition, ApplyScale, SavePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
 local EnsureSummonQueueWindow, UpdateSummonQueueDisplay, ToggleSummonQueue, ClearSummonQueue, RebuildSummonQueueSecureRows
 local UpdateTargetAlerts, UpdateShadowTrance, TestShadowTrance, DumpPlayerAuras, DumpTargetAlert
 local RefreshRingChunks
@@ -315,17 +315,18 @@ SlashCmdList["SHARDORB"] = function(msg)
     msg = (msg or ""):lower()
     msg = msg:match("^%s*(.-)%s*$") or ""
     local db = EnsureDB()
-    if msg == "lock" then
-        db.locked = true
-        print("ShardOrb: locked.")
-    elseif msg == "unlock" then
-        db.locked = false
-        print("ShardOrb: unlocked, drag it where you like.")
+    if msg == "lock" or msg == "unlock" then
+        db.locked = not db.locked
+        if db.locked then
+            print("ShardOrb: locked.")
+        else
+            print("ShardOrb: unlocked, drag it where you like.")
+        end
     elseif msg == "reset" then
         db.x, db.y = nil, nil
+        db.point, db.relPoint, db.posKind = nil, nil, nil
         db.scale = 1
         if RestorePosition then RestorePosition() end
-        if ApplyScale then ApplyScale() end
         print("ShardOrb: position and scale reset.")
     elseif msg:match("^scale") then
         local rest = msg:match("^scale%s*(.-)%s*$") or ""
@@ -394,7 +395,7 @@ SlashCmdList["SHARDORB"] = function(msg)
         print("ShardOrb: shadow trance alert " .. (db.trance and "on" or "off"))
         if UpdateShadowTrance then UpdateShadowTrance() end
     else
-        print("ShardOrb: /so lock | unlock | reset | scale 1.2 | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
+        print("ShardOrb: /so lock | reset | scale 1.2 | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
     end
 end
 
@@ -487,10 +488,7 @@ local function BuildFrames()
     end)
     sphere:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local db = EnsureDB()
-        local x, y = self:GetCenter()
-        local ux, uy = UIParent:GetCenter()
-        db.x, db.y = x - ux, y - uy
+        if SavePosition then SavePosition() end
     end)
     sphere:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -868,21 +866,63 @@ RefreshSoulstoneButton = function()
     if RefreshStoneButtons then RefreshStoneButtons() end
 end
 
-RestorePosition = function()
-    if not sphere then return end
+-- After a drag, Blizzard writes a real GetPoint. Save that and put it back.
+-- Do not convert through GetCenter / UI scale — that walks the orb on /reload.
+local function SaveFramePoint(frame, stem)
+    if not frame then return end
+    local point, _, relativePoint, x, y = frame:GetPoint(1)
+    x, y = ReadableNumber(x), ReadableNumber(y)
+    if type(point) ~= "string" or x == nil or y == nil then return end
+    if type(relativePoint) ~= "string" then relativePoint = point end
     local db = EnsureDB()
-    sphere:ClearAllPoints()
-    if db.x and db.y then
-        sphere:SetPoint("CENTER", UIParent, "CENTER", db.x, db.y)
+    if stem then
+        db[stem .. "Point"] = point
+        db[stem .. "RelPoint"] = relativePoint
+        db[stem .. "X"] = x
+        db[stem .. "Y"] = y
+        db[stem .. "PosKind"] = "point"
     else
-        sphere:SetPoint("CENTER", UIParent, "CENTER", 0, -150)
+        db.point, db.relPoint, db.x, db.y = point, relativePoint, x, y
+        db.posKind = "point"
     end
+end
+
+local function RestoreFramePoint(frame, stem)
+    if not frame then return false end
+    local db = EnsureDB()
+    local kind, point, rel, x, y
+    if stem then
+        kind, point, rel = db[stem .. "PosKind"], db[stem .. "Point"], db[stem .. "RelPoint"]
+        x, y = ReadableNumber(db[stem .. "X"]), ReadableNumber(db[stem .. "Y"])
+    else
+        kind, point, rel = db.posKind, db.point, db.relPoint
+        x, y = ReadableNumber(db.x), ReadableNumber(db.y)
+    end
+    if kind == "point" and type(point) == "string" and x ~= nil and y ~= nil then
+        if type(rel) ~= "string" then rel = point end
+        frame:ClearAllPoints()
+        frame:SetPoint(point, UIParent, rel, x, y)
+        return true
+    end
+    return false
+end
+
+SavePosition = function()
+    SaveFramePoint(sphere)
 end
 
 ApplyScale = function()
     if not sphere then return end
     local db = EnsureDB()
     sphere:SetScale(db.scale or 1)
+end
+
+RestorePosition = function()
+    if not sphere then return end
+    ApplyScale()
+    if RestoreFramePoint(sphere) then return end
+    sphere:ClearAllPoints()
+    sphere:SetPoint("CENTER", UIParent, "CENTER", 0, -150)
 end
 
 ----------------------------------------------------------------------
@@ -1133,18 +1173,12 @@ EnsureSummonQueueWindow = function()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local db = EnsureDB()
-        local x, y = self:GetCenter()
-        local ux, uy = UIParent:GetCenter()
-        db.queueX, db.queueY = x - ux, y - uy
+        SaveFramePoint(self, "queue")
     end)
     PaintPanel(f)
 
-    local db = EnsureDB()
     f:ClearAllPoints()
-    if db.queueX and db.queueY then
-        f:SetPoint("CENTER", UIParent, "CENTER", db.queueX, db.queueY)
-    else
+    if not RestoreFramePoint(f, "queue") then
         f:SetPoint("CENTER", UIParent, "CENTER", 220, 80)
     end
 
@@ -1519,10 +1553,7 @@ local function MakeAlertIcon(name, icon, r, g, b, tooltipTitle, tooltipBody)
     end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local db = EnsureDB()
-        local x, y = self:GetCenter()
-        local ux, uy = UIParent:GetCenter()
-        db[name .. "X"], db[name .. "Y"] = x - ux, y - uy
+        SaveFramePoint(self, name)
     end)
     local fill = MakeBorderedCircle(f, { fill = { 0, 0, 0, 1 }, border = { r, g, b, 1 }, thickness = 3 })
     fill:SetTexture(icon)
@@ -1539,11 +1570,9 @@ local function MakeAlertIcon(name, icon, r, g, b, tooltipTitle, tooltipBody)
 end
 
 local function PlaceAlert(f, key, defaultX, defaultY)
-    local db = EnsureDB()
     f:ClearAllPoints()
-    if db[key .. "X"] and db[key .. "Y"] then
-        f:SetPoint("CENTER", UIParent, "CENTER", db[key .. "X"], db[key .. "Y"])
-    elseif sphere then
+    if RestoreFramePoint(f, key) then return end
+    if sphere then
         f:SetPoint("BOTTOM", sphere, "TOP", defaultX, 10)
     else
         f:SetPoint("CENTER", UIParent, "CENTER", defaultX, 80)
@@ -1871,7 +1900,6 @@ local function Init()
         return
     end
     RestorePosition()
-    ApplyScale()
     sphere:Show()
     pcall(RefreshShardCount)
     pcall(RefreshSpells)
@@ -1891,6 +1919,7 @@ local BAG_EVENTS = {
     "LEARNED_SPELL_IN_TAB",
     "SPELL_TEXT_UPDATE",
     "PLAYER_REGEN_ENABLED",
+    "PLAYER_LOGOUT",
 }
 
 local driver = CreateFrame("Frame")
@@ -1920,6 +1949,8 @@ driver:SetScript("OnEvent", function(self, event)
         if (event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD") and not didInit then
             didInit = true
             Init()
+        elseif event == "PLAYER_LOGOUT" then
+            pcall(SavePosition)
         else
             pcall(RefreshShardCount)
             if event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_REGEN_ENABLED" or stoneDirty then
