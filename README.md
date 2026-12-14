@@ -32,6 +32,8 @@ A **new** addon or a new `.toc` needs a full client quit. Lua-only edits are `/r
 - Purple ring around that, **one chunk per shard** in your bags (caps at 40). Outer black rim around the purple.
 - Drag to move. `/so lock` to freeze it, `/so unlock` to drag again, `/so reset` to recenter, `/so scale 1.2` to resize (0.6–2.0, same as VitalOrb).
 
+Orbit buttons (and the demon flyout) light up on mouseover and flash when you click.
+
 Orbit buttons (macros, highest rank by name):
 
 | Button | Click |
