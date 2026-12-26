@@ -2,10 +2,11 @@
 --
 -- A tiny Necrosis-style soul shard orb for Warlocks: black disc with a purple ring,
 -- shard count in the middle, small bordered buttons nested tight against it
--- that cast Create Healthstone, Create Soulstone, Ritual of Summoning, Create Spellstone,
--- Create Firestone, Eye of Kilrogg, Unending Breath, Demon Skin (then Demon Armor once
--- trained), and a single Demons button whose click opens Imp / Voidwalker / Succubus /
--- Felhunter. Nothing else: no timers, no reagent shopping list.
+-- that cast Ritual of Summoning, Eye of Kilrogg, Unending Breath, Demon Skin (then
+-- Demon Armor once trained), Fel Domination, Demonic Sacrifice, Soul Link, a Stones
+-- button whose click opens Firestone / Spellstone / Soulstone / Healthstone, and a
+-- Demons button whose click opens Imp / Voidwalker / Succubus / Felhunter.
+-- Nothing else: no timers, no reagent shopping list.
 --
 -- Built for WoW: Forever (Interface 16001), which shares the modern Mainline API:
 -- C_SpellBook for the spellbook, C_Item/C_Container for bags, SecureActionButtonTemplate
@@ -22,15 +23,15 @@ local SHARD_ITEM_ID = 6265 -- Soul Shard, same id this client's reagent/bag API 
 -- The spells this addon cares about, keyed by role. `name` is the exact spellbook
 -- name as the game shows it (every rank shares it; only subName differs).
 local SPELL_DEFS = {
-    { key = "HEALTHSTONE", name = "Create Healthstone", fallbackIcon = "Interface\\Icons\\INV_Stone_04" },
-    { key = "SOULSTONE",   name = "Create Soulstone",   fallbackIcon = "Interface\\Icons\\INV_Misc_Orb_04", stone = "soulstone" },
+    { key = "STONES",      name = "Stones",              fallbackIcon = "Interface\\Icons\\INV_Misc_Gem_Amethyst_02", menu = "stones" },
     { key = "RITUAL",      name = "Ritual of Summoning", fallbackIcon = "Interface\\Icons\\Spell_Shadow_Twilight" },
-    { key = "DEMON",       name = "Demons",              fallbackIcon = "Interface\\Icons\\Spell_Shadow_SummonImp", menu = true },
-    { key = "SPELLSTONE",  name = "Create Spellstone",  fallbackIcon = "Interface\\Icons\\INV_Misc_Gem_Sapphire_01", stone = "spellstone" },
-    { key = "FIRESTONE",   name = "Create Firestone",   fallbackIcon = "Interface\\Icons\\INV_Ammo_FireTar", stone = "firestone" },
+    { key = "DEMON",       name = "Demons",              fallbackIcon = "Interface\\Icons\\Spell_Shadow_SummonImp", menu = "demon" },
     { key = "KILROGG",     name = "Eye of Kilrogg",     fallbackIcon = "Interface\\Icons\\Spell_Shadow_EvilEye" },
     { key = "BREATH",      name = "Unending Breath",    fallbackIcon = "Interface\\Icons\\Spell_Shadow_DemonBreath" },
     { key = "ARMOR",       name = "Demon Skin",         fallbackIcon = "Interface\\Icons\\Spell_Shadow_RagingScream", armor = true },
+    { key = "FELDOM",      name = "Fel Domination",     fallbackIcon = "Interface\\Icons\\Spell_Nature_RemoveCurse" },
+    { key = "DEMSAC",      name = "Demonic Sacrifice",  fallbackIcon = "Interface\\Icons\\Spell_Shadow_PsychicScream" },
+    { key = "SOULLINK",    name = "Soul Link",          fallbackIcon = "Interface\\Icons\\Spell_Shadow_GatherShadows" },
 }
 
 -- Flyout behind the Demons orbit button. Macros are set once at creation.
@@ -41,9 +42,26 @@ local DEMON_DEFS = {
     { key = "FELHUNTER",  name = "Summon Felhunter",  fallbackIcon = "Interface\\Icons\\Spell_Shadow_SummonFelhunter" },
 }
 
+-- Flyout behind the Stones orbit button. Healthstone is create-only; the other
+-- three rewrite create vs /use out of combat (RefreshStoneButtons).
+local STONE_DEFS = {
+    { key = "FIRESTONE",   name = "Create Firestone",   fallbackIcon = "Interface\\Icons\\INV_Ammo_FireTar", stone = "firestone" },
+    { key = "SPELLSTONE",  name = "Create Spellstone",  fallbackIcon = "Interface\\Icons\\INV_Misc_Gem_Sapphire_01", stone = "spellstone" },
+    { key = "SOULSTONE",   name = "Create Soulstone",   fallbackIcon = "Interface\\Icons\\INV_Misc_Orb_04", stone = "soulstone" },
+    { key = "HEALTHSTONE", name = "Create Healthstone", fallbackIcon = "Interface\\Icons\\INV_Stone_04" },
+}
+
+local SPELL_BY_KEY = {}
+for _, def in ipairs(SPELL_DEFS) do
+    SPELL_BY_KEY[def.key] = def
+end
+
 local SPHERE_SIZE = 64
 local BUTTON_SIZE = 30
 local ORBIT_RADIUS = 54 -- nine orbit buttons; 40px was too tight, 48 was for eight
+-- First orbit button (Stones) at the top. 270° put Stones at 6 o'clock and the
+-- flyout ran off the screen when the orb sits above the action bars.
+local ORBIT_START_DEG = 90
 local BORDER_THICKNESS = 3
 local SPHERE_RING_THICKNESS = 8 -- purple band
 local SPHERE_OUTER_THICKNESS = 3 -- black rim outside the purple
@@ -64,6 +82,52 @@ end
 local function ReadableNumber(v)
     if v == nil or IsSecret(v) then return nil end
     return tonumber(v)
+end
+
+-- Forever GameTooltip:SetSpellByID only accepts a numeric id. Passing the
+-- spell name does not Lua-error (pcall succeeds) but the tooltip stays empty
+-- — Fel Domination / Demonic Sacrifice / Soul Link were the obvious cases.
+local function ResolveSpellID(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    if C_Spell and C_Spell.GetSpellInfo then
+        local ok, info = pcall(C_Spell.GetSpellInfo, name)
+        if ok and type(info) == "table" then
+            local id = ReadableNumber(info.spellID) or ReadableNumber(info.spellId)
+            if id then return id end
+        elseif ok then
+            local id = ReadableNumber(info)
+            if id then return id end
+        end
+    end
+    if GetSpellInfo then
+        local ok, r1, _, _, _, _, _, r7 = pcall(GetSpellInfo, name)
+        if ok then
+            if type(r1) == "table" then
+                local id = ReadableNumber(r1.spellID) or ReadableNumber(r1.spellId)
+                if id then return id end
+            end
+            local id = ReadableNumber(r7)
+            if id then return id end
+        end
+    end
+    return nil
+end
+
+local function ShowSpellTooltip(owner, name, spellID)
+    if not owner then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    local id = ReadableNumber(spellID) or ResolveSpellID(name)
+    local shown = false
+    if id then
+        shown = pcall(GameTooltip.SetSpellByID, GameTooltip, id)
+    end
+    if (not shown) and name and GameTooltip.SetSpellByName then
+        shown = pcall(GameTooltip.SetSpellByName, GameTooltip, name)
+    end
+    if not shown then
+        GameTooltip:SetText(name or "?")
+    end
+    GameTooltip:Show()
 end
 
 -- Never bake Enum.BagIndex.ReagentBag into a file-load local: on a Forever cold login
@@ -309,10 +373,11 @@ end
 
 -- Forward declarations: the slash command below needs to be able to call these even
 -- though they're only actually built further down the file.
-local sphere, buttons, demonMenu, RestorePosition, ApplyScale, SavePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
+local sphere, buttons, demonMenu, stoneMenu, RestorePosition, ApplyScale, SavePosition, RefreshShardCount, RefreshSpells, RefreshSoulstoneButton, RefreshStoneButtons, RefreshArmorButton, ToggleDemonMenu, ToggleStoneMenu, BuildError, didInit, DumpSpellbook, DumpBagDiagnostics, loginElapsed, pollActive
 local EnsureSummonQueueWindow, UpdateSummonQueueDisplay, ToggleSummonQueue, ClearSummonQueue, RebuildSummonQueueSecureRows
 local UpdateTargetAlerts, UpdateShadowTrance, TestShadowTrance, DumpPlayerAuras, DumpTargetAlert
-local RefreshRingChunks
+local RefreshRingChunks, ApplyOrbitLayout, ToggleArrangeMode, PlaceFlyoutButtons
+local menuAngles = {}
 
 ----------------------------------------------------------------------
 -- Saved position
@@ -387,6 +452,9 @@ SlashCmdList["SHARDORB"] = function(msg)
         end
         print("  class: " .. tostring(UnitClassBase and UnitClassBase("player")))
         print("  locked: " .. tostring(db.locked) .. " scale=" .. tostring(db.scale))
+        if type(db.orbitOrder) == "table" then
+            print("  orbit: " .. table.concat(db.orbitOrder, " "))
+        end
     elseif msg == "refresh" then
         if RefreshSpells then RefreshSpells() end
         if RefreshShardCount then RefreshShardCount() end
@@ -418,8 +486,15 @@ SlashCmdList["SHARDORB"] = function(msg)
         db.trance = not (db.trance ~= false)
         print("ShardOrb: shadow trance alert " .. (db.trance and "on" or "off"))
         if UpdateShadowTrance then UpdateShadowTrance() end
+    elseif msg == "arrange reset" then
+        db.orbitOrder = nil
+        if ToggleArrangeMode then ToggleArrangeMode(false) end
+        if ApplyOrbitLayout then ApplyOrbitLayout() end
+        print("ShardOrb: button order reset.")
+    elseif msg == "arrange" then
+        if ToggleArrangeMode then ToggleArrangeMode() end
     else
-        print("ShardOrb: /so lock | reset | scale 1.2 | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
+        print("ShardOrb: /so lock | reset | scale 1.2 | arrange | arrange reset | status | refresh | count | spells | queue | queue clear | alerts | trance | trance test | auras | target")
     end
 end
 
@@ -469,12 +544,220 @@ DumpSpellbook = function()
                     if lname:find("heal") or lname:find("soul") or lname:find("ritual") or lname:find("summon")
                     or lname:find("firestone") or lname:find("spellstone") or lname:find("kilrogg")
                     or lname:find("breath") or lname:find("unending")
-                    or lname:find("demon skin") or lname:find("demon armor") then
+                    or lname:find("demon skin") or lname:find("demon armor")
+                    or lname:find("fel domination") or lname:find("demonic sacrifice")
+                    or lname:find("soul link") then
                         print(string.format("    slot %d: type=%s action=%s name=%q subName=%q",
                             j, tostring(info.itemType), tostring(info.actionID), tostring(info.name), tostring(info.subName)))
                     end
                 end
             end
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- Orbit order (saved) and /so arrange drag-to-swap
+----------------------------------------------------------------------
+
+local function DefaultOrbitOrder()
+    local t = {}
+    for i, def in ipairs(SPELL_DEFS) do
+        t[i] = def.key
+    end
+    return t
+end
+
+local function NormalizedOrbitOrder()
+    local db = EnsureDB()
+    local raw = db.orbitOrder
+    if type(raw) ~= "table" then
+        db.orbitOrder = DefaultOrbitOrder()
+        return db.orbitOrder
+    end
+    local want = {}
+    for _, def in ipairs(SPELL_DEFS) do
+        want[def.key] = true
+    end
+    local seen, order = {}, {}
+    for _, key in ipairs(raw) do
+        if type(key) == "string" and want[key] and not seen[key] then
+            seen[key] = true
+            order[#order + 1] = key
+        end
+    end
+    for _, def in ipairs(SPELL_DEFS) do
+        if not seen[def.key] then
+            order[#order + 1] = def.key
+        end
+    end
+    db.orbitOrder = order
+    return order
+end
+
+PlaceFlyoutButtons = function(menu, defs, openerAngle)
+    if not (sphere and defs) then return end
+    local spread = math.rad(20)
+    local menuRadius = ORBIT_RADIUS + BUTTON_SIZE + 8
+    local base = openerAngle or math.rad(ORBIT_START_DEG)
+    if math.sin(base) < 0 then
+        base = math.atan2(-math.sin(base), math.cos(base))
+    end
+    for i, ddef in ipairs(defs) do
+        local b = ddef.button
+        if b then
+            local a = base + (i - (1 + #defs) / 2) * spread
+            b:ClearAllPoints()
+            b:SetPoint("CENTER", sphere, "CENTER", math.cos(a) * menuRadius, math.sin(a) * menuRadius)
+        end
+    end
+end
+
+local arrangeMode = false
+local arrangeOverlays = {}
+
+local function SyncArrangeOverlays()
+    if not (sphere and buttons) then return end
+    for _, def in ipairs(SPELL_DEFS) do
+        local b = buttons[def.key]
+        local ov = arrangeOverlays[def.key]
+        if b and ov then
+            ov:ClearAllPoints()
+            ov:SetAllPoints(b)
+            ov:SetFrameLevel(b:GetFrameLevel() + 8)
+            if arrangeMode then ov:Show() else ov:Hide() end
+        end
+    end
+end
+
+ApplyOrbitLayout = function()
+    if not (sphere and buttons) then return end
+    if CombatLocked() then return end
+    local order = NormalizedOrbitOrder()
+    local n = #order
+    if n < 1 then return end
+    menuAngles = {}
+    for slot, key in ipairs(order) do
+        local b = buttons[key]
+        local def = SPELL_BY_KEY[key]
+        if b then
+            local angle = math.rad(ORBIT_START_DEG + (slot - 1) * (360 / n))
+            b:ClearAllPoints()
+            b:SetPoint("CENTER", sphere, "CENTER", math.cos(angle) * ORBIT_RADIUS, math.sin(angle) * ORBIT_RADIUS)
+            if def and def.menu then
+                menuAngles[def.menu] = angle
+            end
+        end
+    end
+    PlaceFlyoutButtons(demonMenu, DEMON_DEFS, menuAngles.demon)
+    PlaceFlyoutButtons(stoneMenu, STONE_DEFS, menuAngles.stones)
+    SyncArrangeOverlays()
+end
+
+local function SwapOrbitKeys(a, b)
+    if not a or not b or a == b then return end
+    local order = NormalizedOrbitOrder()
+    local ia, ib
+    for i, key in ipairs(order) do
+        if key == a then ia = i end
+        if key == b then ib = i end
+    end
+    if not ia or not ib then return end
+    order[ia], order[ib] = order[ib], order[ia]
+    EnsureDB().orbitOrder = order
+end
+
+local function NearestOrbitKey(ov)
+    local x, y = ov:GetCenter()
+    if not x or not y then return ov.key end
+    local best, bestD
+    for key, b in pairs(buttons or {}) do
+        if SPELL_BY_KEY[key] and b.GetCenter then
+            local bx, by = b:GetCenter()
+            if bx and by then
+                local dx, dy = bx - x, by - y
+                local d = dx * dx + dy * dy
+                if not bestD or d < bestD then
+                    bestD, best = d, key
+                end
+            end
+        end
+    end
+    return best or ov.key
+end
+
+local function EnsureArrangeOverlays()
+    if not (sphere and buttons) then return end
+    for _, def in ipairs(SPELL_DEFS) do
+        local b = buttons[def.key]
+        if b and not arrangeOverlays[def.key] then
+            local ov = CreateFrame("Button", "ShardOrbArrange" .. def.key, sphere)
+            ov:SetAllPoints(b)
+            ov:EnableMouse(true)
+            ov:SetMovable(true)
+            ov:RegisterForDrag("LeftButton")
+            ov.key = def.key
+            local glow = ov:CreateTexture(nil, "OVERLAY")
+            glow:SetPoint("TOPLEFT", 1, -1)
+            glow:SetPoint("BOTTOMRIGHT", -1, 1)
+            local mask = ov:CreateMaskTexture()
+            mask:SetAllPoints(glow)
+            mask:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            glow:AddMaskTexture(mask)
+            glow:SetColorTexture(0.95, 0.75, 0.15, 0.4)
+            if glow.SetBlendMode then glow:SetBlendMode("ADD") end
+            ov:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText("Rearrange")
+                GameTooltip:AddLine("Drag onto another button to swap places.", 1, 1, 1)
+                GameTooltip:AddLine("/so arrange when finished.", 0.6, 0.6, 0.6)
+                GameTooltip:Show()
+            end)
+            ov:SetScript("OnLeave", GameTooltip_Hide)
+            ov:SetScript("OnDragStart", function(self)
+                if CombatLocked() then
+                    print("ShardOrb: can't rearrange in combat.")
+                    return
+                end
+                self:StartMoving()
+            end)
+            ov:SetScript("OnDragStop", function(self)
+                self:StopMovingOrSizing()
+                if CombatLocked() then
+                    SyncArrangeOverlays()
+                    return
+                end
+                local target = NearestOrbitKey(self)
+                SwapOrbitKeys(self.key, target)
+                ApplyOrbitLayout()
+            end)
+            arrangeOverlays[def.key] = ov
+        end
+    end
+    SyncArrangeOverlays()
+end
+
+ToggleArrangeMode = function(force)
+    if CombatLocked() then
+        print("ShardOrb: can't rearrange in combat.")
+        return
+    end
+    if force == true then
+        arrangeMode = true
+    elseif force == false then
+        arrangeMode = false
+    else
+        arrangeMode = not arrangeMode
+    end
+    if arrangeMode then
+        if demonMenu and demonMenu:IsShown() then demonMenu:Hide() end
+        if stoneMenu and stoneMenu:IsShown() then stoneMenu:Hide() end
+        EnsureArrangeOverlays()
+        print("ShardOrb: arrange mode — drag a button onto another to swap. /so arrange when done.")
+    else
+        SyncArrangeOverlays()
+        if force ~= false then
+            print("ShardOrb: arrange mode off.")
         end
     end
 end
@@ -505,8 +788,9 @@ local function BuildFrames()
 
     sphere:SetScript("OnDragStart", function(self)
         if EnsureDB().locked then return end
-        if demonMenu and demonMenu:IsShown() and not CombatLocked() then
-            demonMenu:Hide()
+        if not CombatLocked() then
+            if demonMenu and demonMenu:IsShown() then demonMenu:Hide() end
+            if stoneMenu and stoneMenu:IsShown() then stoneMenu:Hide() end
         end
         self:StartMoving()
     end)
@@ -528,7 +812,7 @@ local function BuildFrames()
     buttons = {}
 
     local numButtons = #SPELL_DEFS
-    local demonAngle
+    local menuAngles = {}
     for i, def in ipairs(SPELL_DEFS) do
         local b
         if def.menu then
@@ -537,23 +821,27 @@ local function BuildFrames()
             b = CreateFrame("Button", "ShardOrb" .. def.key, sphere, "SecureActionButtonTemplate")
         end
         b:SetSize(BUTTON_SIZE, BUTTON_SIZE)
-        -- Evenly spaced around the full ring, starting at the bottom (270°) so the
-        -- first few buttons land where the old hand-placed layout used to sit.
-        local angle = math.rad(270 + (i - 1) * (360 / numButtons))
-        if def.menu then demonAngle = angle end
+        -- Evenly spaced around the full ring, Stones at 12 o'clock.
+        local angle = math.rad(ORBIT_START_DEG + (i - 1) * (360 / numButtons))
+        if def.menu then menuAngles[def.menu] = angle end
         b:SetPoint("CENTER", sphere, "CENTER", math.cos(angle) * ORBIT_RADIUS, math.sin(angle) * ORBIT_RADIUS)
         b:SetFrameLevel(sphere:GetFrameLevel() + 2)
 
         if def.menu then
             b:RegisterForClicks("AnyUp")
+            local which = def.menu
             b:SetScript("OnClick", function()
-                if ToggleDemonMenu then ToggleDemonMenu() end
+                if which == "demon" then
+                    if ToggleDemonMenu then ToggleDemonMenu() end
+                elseif which == "stones" then
+                    if ToggleStoneMenu then ToggleStoneMenu() end
+                end
             end)
         else
             b:RegisterForClicks("AnyUp", "AnyDown")
-            -- Set once at creation. Stone buttons rewrite to /use out of combat
-            -- (RefreshStoneButtons). Armor rewrites Demon Skin → Demon Armor
-            -- (RefreshArmorButton) the same way.
+            -- Set once at creation. Stone flyout buttons rewrite to /use out of
+            -- combat (RefreshStoneButtons). Armor rewrites Demon Skin → Demon
+            -- Armor (RefreshArmorButton) the same way.
             b:SetAttribute("type", "macro")
             b:SetAttribute("macrotext", "/cast " .. def.name)
         end
@@ -563,35 +851,29 @@ local function BuildFrames()
         b.icon = fill
 
         b:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            local kind = def.stone and STONE_KINDS[def.stone]
-            if kind and self.ssMode and self.ssMode ~= "create" then
-                GameTooltip:SetText(kind.useLabel)
-                GameTooltip:AddLine(kind.useHint, 1, 1, 1)
-            elseif def.menu then
+            if def.menu == "demon" then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:SetText("Demons")
                 GameTooltip:AddLine("Click for Imp, Voidwalker, Succubus, Felhunter.", 1, 1, 1)
+                GameTooltip:Show()
+            elseif def.menu == "stones" then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText("Stones")
+                GameTooltip:AddLine("Click for Firestone, Spellstone, Soulstone, Healthstone.", 1, 1, 1)
+                GameTooltip:Show()
             elseif def.armor then
                 local shown = false
                 if self.armorSpellID then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     shown = pcall(GameTooltip.SetSpellByID, GameTooltip, self.armorSpellID)
+                    if shown then GameTooltip:Show() end
                 end
                 if not shown then
-                    local label = self.armorName or def.name
-                    GameTooltip:SetText(label)
-                    if self.armorSubName and self.armorSubName ~= "" then
-                        GameTooltip:AddLine(self.armorSubName, 1, 1, 1)
-                    elseif self.armorRank and self.armorRank > 0 then
-                        GameTooltip:AddLine("Rank " .. tostring(self.armorRank), 1, 1, 1)
-                    end
+                    ShowSpellTooltip(self, self.armorName or def.name, self.armorSpellID)
                 end
             else
-                local ok3 = pcall(GameTooltip.SetSpellByID, GameTooltip, def.name)
-                if not ok3 then
-                    GameTooltip:SetText(def.name)
-                end
+                ShowSpellTooltip(self, def.name, self.spellID)
             end
-            GameTooltip:Show()
         end)
         b:SetScript("OnLeave", GameTooltip_Hide)
 
@@ -600,40 +882,46 @@ local function BuildFrames()
         buttons[def.key] = b
     end
 
-    -- Pet flyout: four secure buttons, macros set once. Parent is a plain frame so
-    -- we can Show/Hide it; Forever still may refuse that in combat.
-    demonMenu = CreateFrame("Frame", "ShardOrbDemonMenu", sphere)
-    demonMenu:SetSize(1, 1)
-    demonMenu:SetPoint("CENTER", sphere, "CENTER")
-    demonMenu:Hide()
-    local spread = math.rad(20)
-    local menuRadius = ORBIT_RADIUS + BUTTON_SIZE + 8
-    local base = demonAngle or math.rad(45)
-    for i, ddef in ipairs(DEMON_DEFS) do
-        local b = CreateFrame("Button", "ShardOrb" .. ddef.key, demonMenu, "SecureActionButtonTemplate")
-        b:SetSize(BUTTON_SIZE, BUTTON_SIZE)
-        b:RegisterForClicks("AnyUp", "AnyDown")
-        b:SetAttribute("type", "macro")
-        b:SetAttribute("macrotext", "/cast " .. ddef.name)
-        local a = base + (i - (1 + #DEMON_DEFS) / 2) * spread
-        b:SetPoint("CENTER", sphere, "CENTER", math.cos(a) * menuRadius, math.sin(a) * menuRadius)
-        b:SetFrameLevel(sphere:GetFrameLevel() + 4)
-        local fill = MakeBorderedCircle(b)
-        fill:SetTexture(ddef.fallbackIcon)
-        b.icon = fill
-        b:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            local ok3 = pcall(GameTooltip.SetSpellByID, GameTooltip, ddef.name)
-            if not ok3 then
-                GameTooltip:SetText(ddef.name)
-            end
-            GameTooltip:Show()
-        end)
-        b:SetScript("OnLeave", GameTooltip_Hide)
-        AttachClickFeel(b)
-        ddef.button = b
-        buttons[ddef.key] = b
+    -- Flyouts: secure buttons, macros set once. Parent is a plain frame so we
+    -- can Show/Hide it; Forever still may refuse that in combat.
+    local function BuildFlyout(frameName, defs, openerAngle)
+        local menu = CreateFrame("Frame", frameName, sphere)
+        menu:SetSize(1, 1)
+        menu:SetPoint("CENTER", sphere, "CENTER")
+        menu:Hide()
+        for i, ddef in ipairs(defs) do
+            local b = CreateFrame("Button", "ShardOrb" .. ddef.key, menu, "SecureActionButtonTemplate")
+            b:SetSize(BUTTON_SIZE, BUTTON_SIZE)
+            b:RegisterForClicks("AnyUp", "AnyDown")
+            b:SetAttribute("type", "macro")
+            b:SetAttribute("macrotext", "/cast " .. ddef.name)
+            b:SetFrameLevel(sphere:GetFrameLevel() + 4)
+            local fill = MakeBorderedCircle(b)
+            fill:SetTexture(ddef.fallbackIcon)
+            b.icon = fill
+            b:SetScript("OnEnter", function(self)
+                local kind = ddef.stone and STONE_KINDS[ddef.stone]
+                if kind and self.ssMode and self.ssMode ~= "create" then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(kind.useLabel)
+                    GameTooltip:AddLine(kind.useHint, 1, 1, 1)
+                    GameTooltip:Show()
+                else
+                    ShowSpellTooltip(self, ddef.name, self.spellID)
+                end
+            end)
+            b:SetScript("OnLeave", GameTooltip_Hide)
+            AttachClickFeel(b)
+            ddef.button = b
+            buttons[ddef.key] = b
+        end
+        PlaceFlyoutButtons(menu, defs, openerAngle)
+        return menu
     end
+
+    demonMenu = BuildFlyout("ShardOrbDemonMenu", DEMON_DEFS, menuAngles.demon)
+    stoneMenu = BuildFlyout("ShardOrbStoneMenu", STONE_DEFS, menuAngles.stones)
+    ApplyOrbitLayout()
 end
 
 local MAX_RING_CHUNKS = 40
@@ -714,25 +1002,43 @@ RefreshSpells = function()
             texPath = C_Spell.GetSpellTexture(def.name)
         end
         b.icon:SetTexture(texPath or def.fallbackIcon)
+        if not def.menu then
+            b.spellID = ResolveSpellID(def.name)
+            b.spellName = def.name
+        end
     end
     for _, def in ipairs(SPELL_DEFS) do paint(def) end
     for _, def in ipairs(DEMON_DEFS) do paint(def) end
+    for _, def in ipairs(STONE_DEFS) do paint(def) end
     if RefreshArmorButton then RefreshArmorButton() end
 end
 
-ToggleDemonMenu = function()
-    if not demonMenu then return end
+local function ToggleFlyout(menu, other, label)
+    if not menu then return end
     local function flip()
-        if demonMenu:IsShown() then demonMenu:Hide() else demonMenu:Show() end
+        if menu:IsShown() then
+            menu:Hide()
+        else
+            if other and other:IsShown() then other:Hide() end
+            menu:Show()
+        end
     end
     if CombatLocked() then
         local ok = pcall(flip)
         if not ok then
-            print("ShardOrb: demon menu can't open or close in combat. Open it before the fight.")
+            print("ShardOrb: " .. label .. " menu can't open or close in combat. Open it before the fight.")
         end
         return
     end
     flip()
+end
+
+ToggleDemonMenu = function()
+    ToggleFlyout(demonMenu, stoneMenu, "demon")
+end
+
+ToggleStoneMenu = function()
+    ToggleFlyout(stoneMenu, demonMenu, "stones")
 end
 
 -- Demon Skin until Demon Armor is in the book, then highest trained Demon Armor
@@ -1927,6 +2233,7 @@ local function Init()
     end
     RestorePosition()
     sphere:Show()
+    pcall(ApplyOrbitLayout)
     pcall(RefreshShardCount)
     pcall(RefreshSpells)
     pcall(RefreshSoulstoneButton)
