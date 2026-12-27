@@ -763,9 +763,111 @@ ToggleArrangeMode = function(force)
 end
 
 ----------------------------------------------------------------------
+-- Flyout openers: SecureHandlerClickTemplate so Show/Hide of protected
+-- pet/stone buttons can run in combat. Attributes go on the button
+-- immediately after CreateFrame — Forever can silently ignore later
+-- SetAttribute on a used protected frame. Lua OnClick stays as the
+-- out-of-combat path; the snippet sets soSecure so we do not double-flip.
+----------------------------------------------------------------------
+
+local FLYOUT_ONCLICK = [[
+    if down then return end
+    local menu = self:GetFrameRef("menu")
+    local other = self:GetFrameRef("other")
+    local n = self:GetAttribute("flyCount")
+    local oc = self:GetAttribute("oflyCount")
+    if n == nil then n = 0 end
+    if oc == nil then oc = 0 end
+    local on = false
+    if menu and menu:IsShown() then
+        on = true
+    end
+    if other then other:Hide() end
+    for j = 1, oc do
+        local ob = self:GetFrameRef("ofly" .. j)
+        if ob then ob:Hide() end
+    end
+    if on then
+        if menu then menu:Hide() end
+        for i = 1, n do
+            local fb = self:GetFrameRef("fly" .. i)
+            if fb then fb:Hide() end
+        end
+    else
+        if menu then menu:Show() end
+        for i = 1, n do
+            local fb = self:GetFrameRef("fly" .. i)
+            if fb then fb:Show() end
+        end
+    end
+    if menu then
+        self:SetAttribute("soSecure", 1)
+    end
+]]
+
+local function BindFlyoutOpener(opener, menu, other, defs, otherDefs)
+    if not (opener and menu) then return false end
+    if opener.SetFrameRef then
+        local ok = pcall(opener.SetFrameRef, opener, "menu", menu)
+        if not ok then return false end
+        if other then pcall(opener.SetFrameRef, opener, "other", other) end
+        for i, ddef in ipairs(defs or {}) do
+            if ddef.button then pcall(opener.SetFrameRef, opener, "fly" .. i, ddef.button) end
+        end
+        for i, ddef in ipairs(otherDefs or {}) do
+            if ddef.button then pcall(opener.SetFrameRef, opener, "ofly" .. i, ddef.button) end
+        end
+    elseif SecureHandlerSetFrameRef then
+        local ok = pcall(SecureHandlerSetFrameRef, opener, "menu", menu)
+        if not ok then return false end
+        if other then pcall(SecureHandlerSetFrameRef, opener, "other", other) end
+        for i, ddef in ipairs(defs or {}) do
+            if ddef.button then pcall(SecureHandlerSetFrameRef, opener, "fly" .. i, ddef.button) end
+        end
+        for i, ddef in ipairs(otherDefs or {}) do
+            if ddef.button then pcall(SecureHandlerSetFrameRef, opener, "ofly" .. i, ddef.button) end
+        end
+    else
+        return false
+    end
+    opener:SetAttribute("flyCount", #(defs or {}))
+    opener:SetAttribute("oflyCount", #(otherDefs or {}))
+    opener:SetAttribute("soSecure", 0)
+    opener:SetAttribute("_onclick", FLYOUT_ONCLICK)
+    return true
+end
+
+local function AttachFlyoutLuaClick(opener, which)
+    if not opener then return end
+    local fn = function(self)
+        if self.GetAttribute then
+            local v = self:GetAttribute("soSecure")
+            if v and v ~= 0 and v ~= "0" then
+                if not CombatLocked() then
+                    pcall(self.SetAttribute, self, "soSecure", 0)
+                end
+                return
+            end
+        end
+        if CombatLocked() then return end
+        if which == "demon" then
+            if ToggleDemonMenu then ToggleDemonMenu() end
+        elseif which == "stones" then
+            if ToggleStoneMenu then ToggleStoneMenu() end
+        end
+    end
+    -- Hook so we do not replace SecureHandlerClickTemplate's OnClick (that
+    -- runs _onclick). Fall back to SetScript on a plain Button.
+    if not pcall(opener.HookScript, opener, "OnClick", fn) then
+        opener:SetScript("OnClick", fn)
+    end
+end
+
+----------------------------------------------------------------------
 -- Frames -- wrapped in pcall so a failure here can't swallow anything above it,
 -- and so /shardorb status can tell you exactly what went wrong.
 ----------------------------------------------------------------------
+
 
 local function BuildFrames()
     sphere = CreateFrame("Button", "ShardOrbSphere", UIParent)
@@ -810,13 +912,77 @@ local function BuildFrames()
     sphere:SetScript("OnLeave", GameTooltip_Hide)
 
     buttons = {}
-
     local numButtons = #SPELL_DEFS
     local menuAngles = {}
+
+    local function MakeMenu(frameName)
+        local menu
+        local ok, frame = pcall(CreateFrame, "Frame", frameName, sphere, "SecureHandlerBaseTemplate")
+        if ok and frame then
+            menu = frame
+        else
+            menu = CreateFrame("Frame", frameName, sphere)
+        end
+        menu:SetSize(1, 1)
+        menu:SetPoint("CENTER", sphere, "CENTER")
+        menu:Hide()
+        return menu
+    end
+
+    local function FillFlyout(menu, defs)
+        for _, ddef in ipairs(defs) do
+            local b = CreateFrame("Button", "ShardOrb" .. ddef.key, menu, "SecureActionButtonTemplate")
+            b:SetSize(BUTTON_SIZE, BUTTON_SIZE)
+            b:RegisterForClicks("AnyUp", "AnyDown")
+            b:SetAttribute("type", "macro")
+            b:SetAttribute("macrotext", "/cast " .. ddef.name)
+            b:SetFrameLevel(sphere:GetFrameLevel() + 4)
+            local fill = MakeBorderedCircle(b)
+            fill:SetTexture(ddef.fallbackIcon)
+            b.icon = fill
+            b:SetScript("OnEnter", function(self)
+                local kind = ddef.stone and STONE_KINDS[ddef.stone]
+                if kind and self.ssMode and self.ssMode ~= "create" then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(kind.useLabel)
+                    GameTooltip:AddLine(kind.useHint, 1, 1, 1)
+                    GameTooltip:Show()
+                else
+                    ShowSpellTooltip(self, ddef.name, self.spellID)
+                end
+            end)
+            b:SetScript("OnLeave", GameTooltip_Hide)
+            AttachClickFeel(b)
+            ddef.button = b
+            buttons[ddef.key] = b
+        end
+    end
+
+    demonMenu = MakeMenu("ShardOrbDemonMenu")
+    stoneMenu = MakeMenu("ShardOrbStoneMenu")
+    FillFlyout(demonMenu, DEMON_DEFS)
+    FillFlyout(stoneMenu, STONE_DEFS)
+
     for i, def in ipairs(SPELL_DEFS) do
         local b
         if def.menu then
-            b = CreateFrame("Button", "ShardOrb" .. def.key, sphere)
+            -- Bind refs + _onclick before size/scripts. Not SecureActionButton:
+            -- this opener must not /cast.
+            local ok, frame = pcall(CreateFrame, "Button", "ShardOrb" .. def.key, sphere, "SecureHandlerClickTemplate, SecureHandlerAttributeTemplate")
+            if not (ok and frame) then
+                ok, frame = pcall(CreateFrame, "Button", "ShardOrb" .. def.key, sphere, "SecureHandlerClickTemplate")
+            end
+            if ok and frame then
+                b = frame
+            else
+                b = CreateFrame("Button", "ShardOrb" .. def.key, sphere)
+            end
+            local menu = def.menu == "demon" and demonMenu or stoneMenu
+            local other = def.menu == "demon" and stoneMenu or demonMenu
+            local defs = def.menu == "demon" and DEMON_DEFS or STONE_DEFS
+            local otherDefs = def.menu == "demon" and STONE_DEFS or DEMON_DEFS
+            BindFlyoutOpener(b, menu, other, defs, otherDefs)
+            AttachFlyoutLuaClick(b, def.menu)
         else
             b = CreateFrame("Button", "ShardOrb" .. def.key, sphere, "SecureActionButtonTemplate")
         end
@@ -829,14 +995,6 @@ local function BuildFrames()
 
         if def.menu then
             b:RegisterForClicks("AnyUp")
-            local which = def.menu
-            b:SetScript("OnClick", function()
-                if which == "demon" then
-                    if ToggleDemonMenu then ToggleDemonMenu() end
-                elseif which == "stones" then
-                    if ToggleStoneMenu then ToggleStoneMenu() end
-                end
-            end)
         else
             b:RegisterForClicks("AnyUp", "AnyDown")
             -- Set once at creation. Stone flyout buttons rewrite to /use out of
@@ -882,45 +1040,8 @@ local function BuildFrames()
         buttons[def.key] = b
     end
 
-    -- Flyouts: secure buttons, macros set once. Parent is a plain frame so we
-    -- can Show/Hide it; Forever still may refuse that in combat.
-    local function BuildFlyout(frameName, defs, openerAngle)
-        local menu = CreateFrame("Frame", frameName, sphere)
-        menu:SetSize(1, 1)
-        menu:SetPoint("CENTER", sphere, "CENTER")
-        menu:Hide()
-        for i, ddef in ipairs(defs) do
-            local b = CreateFrame("Button", "ShardOrb" .. ddef.key, menu, "SecureActionButtonTemplate")
-            b:SetSize(BUTTON_SIZE, BUTTON_SIZE)
-            b:RegisterForClicks("AnyUp", "AnyDown")
-            b:SetAttribute("type", "macro")
-            b:SetAttribute("macrotext", "/cast " .. ddef.name)
-            b:SetFrameLevel(sphere:GetFrameLevel() + 4)
-            local fill = MakeBorderedCircle(b)
-            fill:SetTexture(ddef.fallbackIcon)
-            b.icon = fill
-            b:SetScript("OnEnter", function(self)
-                local kind = ddef.stone and STONE_KINDS[ddef.stone]
-                if kind and self.ssMode and self.ssMode ~= "create" then
-                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                    GameTooltip:SetText(kind.useLabel)
-                    GameTooltip:AddLine(kind.useHint, 1, 1, 1)
-                    GameTooltip:Show()
-                else
-                    ShowSpellTooltip(self, ddef.name, self.spellID)
-                end
-            end)
-            b:SetScript("OnLeave", GameTooltip_Hide)
-            AttachClickFeel(b)
-            ddef.button = b
-            buttons[ddef.key] = b
-        end
-        PlaceFlyoutButtons(menu, defs, openerAngle)
-        return menu
-    end
-
-    demonMenu = BuildFlyout("ShardOrbDemonMenu", DEMON_DEFS, menuAngles.demon)
-    stoneMenu = BuildFlyout("ShardOrbStoneMenu", STONE_DEFS, menuAngles.stones)
+    PlaceFlyoutButtons(demonMenu, DEMON_DEFS, menuAngles.demon)
+    PlaceFlyoutButtons(stoneMenu, STONE_DEFS, menuAngles.stones)
     ApplyOrbitLayout()
 end
 
@@ -1023,11 +1144,10 @@ local function ToggleFlyout(menu, other, label)
             menu:Show()
         end
     end
+    -- Combat clicks go through the opener's _onclick snippet. This path is
+    -- only the insecure fallback / arrange-mode close.
     if CombatLocked() then
-        local ok = pcall(flip)
-        if not ok then
-            print("ShardOrb: " .. label .. " menu can't open or close in combat. Open it before the fight.")
-        end
+        pcall(flip)
         return
     end
     flip()

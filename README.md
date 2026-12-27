@@ -58,7 +58,7 @@ Stones flyout:
 | Create Soulstone | Create if you have no stone; `/use` on your **current target** if you do |
 | Create Healthstone | Create only (bind use yourself) |
 
-Soulstone / Spellstone / Firestone create vs use, and Demon Skin to Demon Armor, are rewritten **out of combat** only. Forever will not change a secure button in a fight. Open the demon or stones flyout before combat if you need it mid-fight. Opening one flyout closes the other.
+Soulstone / Spellstone / Firestone create vs use, and Demon Skin to Demon Armor, are rewritten **out of combat** only. Forever will not change a secure button in a fight. Stones and Demons flyouts open in combat. Opening one flyout closes the other.
 
 ## Summon queue
 
